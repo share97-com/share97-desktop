@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { ConnectionsState, Layout, Overview, SocialAccount } from '../shared/types.ts'
+import { cleanGroup } from '../shared/groups.ts'
 import { PLATFORMS, cleanHandle, defaultLayout, isPlatform, platformOf, type PlatformId } from '../shared/platforms.ts'
 import { server, ServerError } from './auth.ts'
 import type { Browsers } from './browsers.ts'
@@ -14,7 +15,7 @@ import { dataPath, readJson, writeJson } from './store.ts'
  * çıkmıyor, sunucuda yalnız hesabın adı ve bu cihaza (Worker) bağlı olduğu yazıyor.
  *
  * Gruplar sunucuda (`SocialAccount.group`): kullanıcı hesaplarını müşteri/marka adına göre topluyor,
- * bütün cihazlarında aynı görünüyor, agent de görüyor.
+ * bütün cihazlarında aynı görünüyor, agent de görüyor. Hesabın tarayıcısı hesabın grubunu taşıyor (`syncAccounts`).
  */
 
 /** Bu cihazda oturumu olan hesap. `browserId`: uygulama tarayıcısı; `chromeId`: Chrome profili. */
@@ -79,6 +80,10 @@ export async function syncAccounts() {
   try {
     const [{ accounts }, ov] = await Promise.all([server<{ accounts: Remote[] }>('/api/v1/worker/accounts'), server<Overview>('/api/v1/worker/overview')])
     remote = accounts
+    for (const l of saved().locals) {
+      const group = accounts.find((a) => a.id === l.id)?.group
+      if (l.browserId && group !== undefined && browsers.get(l.browserId)?.group !== cleanGroup(group)) browsers.update(l.browserId, { group })
+    }
     // Bu cihazdaki her hesabın içerik alanı kurulur (`accounts/<ad>/<platform>/contents`); ilk seferde örnek akış açılır.
     const here = saved().locals.filter((l) => accounts.some((a) => a.id === l.id))
     overview = (await syncContents(ov, here)) ? await server<Overview>('/api/v1/worker/overview') : ov
@@ -274,6 +279,15 @@ export async function setLayout(id: string, layout: Layout) {
 
 export async function setGroup(id: string, group: string) {
   await server('/api/v1/worker/accounts', { method: 'PATCH', body: { id, group } })
+  await syncAccounts()
+}
+
+/** Tarayıcının grubu. Sosyal hesabın tarayıcısında tek kaynak hesabın sunucudaki grubu: orada değişir, eşitlemeyle geri gelir. */
+export async function setBrowserGroup(browserId: string, group: string) {
+  const g = cleanGroup(group)
+  const owners = saved().locals.filter((l) => l.browserId === browserId && remote.some((a) => a.id === l.id))
+  if (!owners.length) return browsers.update(browserId, { group: g })
+  for (const l of owners) await server('/api/v1/worker/accounts', { method: 'PATCH', body: { id: l.id, group: g } })
   await syncAccounts()
 }
 

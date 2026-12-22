@@ -1,7 +1,9 @@
-import { Bot, Check, ChevronDown, Download, EyeOff, Globe, Loader2, LogOut, NotebookPen, Plus, Power, RefreshCw, Settings as Gear, Trash2, Volume2, VolumeX, Wallet, X } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { Bot, Check, ChevronDown, Download, Eye, EyeOff, Globe, Loader2, LogOut, NotebookPen, Plus, Power, RefreshCw, Settings as Gear, Trash2, Volume2, VolumeX, Wallet, X } from 'lucide-react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import { byGroup, cleanGroup, GROUP_MAX, sameGroup } from '../../shared/groups.ts'
 import { BROWSER_COLORS, type Account, type BrowserInfo, type BrowsersState } from '../../shared/types.ts'
 import type { View } from './App.tsx'
+import { BrowserList, moveToGroup, useCollapsedGroups, useGroupNames } from './BrowserGroups.tsx'
 import { ConfirmButton } from './Confirm.tsx'
 import { balanceText, planLabel } from './Billing.tsx'
 import { api, useChats, useUpdate } from './hooks.ts'
@@ -33,12 +35,58 @@ export function BrowserStrip({ state, account, view, onView, onOverlay, onNew }:
   const [menu, setMenu] = useState(false)
   const [list, setList] = useState(false)
   const [editing, setEditing] = useState<string | null>(null)
+  const [collapsed, toggle] = useCollapsedGroups()
   const [update] = useUpdate()
   const chats = useChats()
   const waiting = chats.filter((c) => c.pending).length
   const working = chats.some((c) => c.running)
-  const closed = state.browsers.filter((b) => !b.open).length
+  const closed = state.browsers.filter((b) => !b.open && !b.hidden).length
   const edited = state.browsers.find((b) => b.id === editing)
+  // Gizli tarayıcı şeritte yalnız kullanılırken: açık olan ya da agent'ın çalıştığı.
+  const groups = byGroup(state.browsers.filter((b) => b.open && (!b.hidden || b.id === state.activeId || b.tabs.some((x) => x.agent))), (b) => b.group)
+  const stripItem = (b: BrowserInfo) => {
+    const active = b.id === state.activeId
+    const working = b.tabs.some((x) => x.agent)
+    return (
+      <div
+        key={b.id}
+        role="button"
+        tabIndex={0}
+        draggable
+        onDragStart={() => setDragId(b.id)}
+        onDragEnd={() => setDragId(null)}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={() => {
+          if (!dragId || dragId === b.id) return
+          void api().browsers.move(dragId, state.browsers.indexOf(b))
+          // Başka grubun üstüne bırakılan tarayıcı o gruba geçer.
+          if (state.browsers.find((x) => x.id === dragId)?.group !== b.group) moveToGroup(dragId, b.group)
+        }}
+        onClick={() => void api().browsers.activate(b.id)}
+        onKeyDown={(e) => e.key === 'Enter' && void api().browsers.activate(b.id)}
+        // Chrome sekmesi gibi: orta tık kapatır, sağ tık düzenler.
+        onMouseDown={(e) => e.button === 1 && (e.preventDefault(), void api().browsers.close(b.id))}
+        onContextMenu={(e) => (e.preventDefault(), setEditing(b.id))}
+        title={b.note || b.name}
+        className={`no-drag group flex h-8 min-w-0 max-w-52 shrink cursor-default items-center gap-2 rounded-lg pl-3 pr-1 text-sm ${active ? 'bg-panel font-medium' : 'text-muted hover:bg-panel/60'}`}
+      >
+        {working ? <Bot className="size-3.5 shrink-0 animate-pulse" style={{ color: b.color }} aria-label={t.agentWorking} /> : b.incognito ? <EyeOff className="size-3.5 shrink-0" aria-label={t.incognito} /> : <span className="size-2.5 shrink-0 rounded-full" style={{ background: b.color }} />}
+        <span className="truncate">{b.name}</span>
+        <span className="text-xs text-muted">{b.tabs.length}</span>
+        <button
+          className={`rounded p-0.5 hover:bg-raised ${active ? 'opacity-60' : 'opacity-0 group-hover:opacity-60'} hover:!opacity-100`}
+          aria-label={`${t.closeBrowser}: ${b.name}`}
+          title={`${t.closeBrowser}. ${t.closeBrowserHint}`}
+          onClick={(e) => {
+            e.stopPropagation()
+            void api().browsers.close(b.id)
+          }}
+        >
+          <X className="size-3.5" />
+        </button>
+      </div>
+    )
+  }
   return (
     <div className="caption-bar drag flex items-center gap-1 bg-bg pl-2">
       <button className={`no-drag flex h-8 shrink-0 items-center gap-2 rounded-full px-3 wordmark text-base ${view ? 'bg-panel' : 'text-muted hover:bg-panel/60'}`} onClick={() => onView(view ?? 'home')}>
@@ -54,79 +102,40 @@ export function BrowserStrip({ state, account, view, onView, onOverlay, onNew }:
         )}
       </button>
       <div className="mx-1 h-5 w-px bg-line" />
-      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
-        {state.browsers.map((b, i) => {
-          if (!b.open) return null
-          const active = b.id === state.activeId
-          const working = b.tabs.some((x) => x.agent)
+      {/* Yalnız tarayıcılar kırpılır: açılır liste ve düzenleme paneli kırpılan alanın dışında, şeridin başına hizalı. */}
+      <div className="relative flex min-w-0 flex-1 items-center gap-1">
+        <div className="flex min-w-0 items-center gap-1 overflow-hidden">
+        {groups.map((g) => {
+          const folded = Boolean(g.name) && collapsed.some((x) => sameGroup(x, g.name))
           return (
-            <div
-              key={b.id}
-              role="button"
-              tabIndex={0}
-              draggable
-              onDragStart={() => setDragId(b.id)}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={() => {
-                if (dragId && dragId !== b.id) void api().browsers.move(dragId, i)
-                setDragId(null)
-              }}
-              onClick={() => void api().browsers.activate(b.id)}
-              onKeyDown={(e) => e.key === 'Enter' && void api().browsers.activate(b.id)}
-              // Chrome sekmesi gibi: orta tık kapatır, sağ tık düzenler.
-              onMouseDown={(e) => e.button === 1 && (e.preventDefault(), void api().browsers.close(b.id))}
-              onContextMenu={(e) => (e.preventDefault(), setEditing(b.id))}
-              title={b.note || b.name}
-              className={`no-drag group flex h-8 min-w-0 max-w-52 shrink cursor-default items-center gap-2 rounded-lg pl-3 pr-1 text-sm ${active ? 'bg-panel font-medium' : 'text-muted hover:bg-panel/60'}`}
-            >
-              {working ? <Bot className="size-3.5 shrink-0 animate-pulse" style={{ color: b.color }} aria-label={t.agentWorking} /> : b.incognito ? <EyeOff className="size-3.5 shrink-0" aria-label={t.incognito} /> : <span className="size-2.5 shrink-0 rounded-full" style={{ background: b.color }} />}
-              <span className="truncate">{b.name}</span>
-              <span className="text-xs text-muted">{b.tabs.length}</span>
-              <button
-                className={`rounded p-0.5 hover:bg-raised ${active ? 'opacity-60' : 'opacity-0 group-hover:opacity-60'} hover:!opacity-100`}
-                aria-label={`${t.closeBrowser}: ${b.name}`}
-                title={`${t.closeBrowser}. ${t.closeBrowserHint}`}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  void api().browsers.close(b.id)
-                }}
-              >
-                <X className="size-3.5" />
-              </button>
-            </div>
+            <Fragment key={g.name}>
+              {g.name && (
+                <button
+                  type="button"
+                  aria-expanded={!folded}
+                  className="no-drag flex h-7 max-w-36 shrink-0 items-center gap-1.5 rounded-md border border-line-2 bg-raised px-2 text-xs font-medium text-fg hover:border-fg-2"
+                  onClick={() => toggle(g.name)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={() => dragId && moveToGroup(dragId, g.name)}
+                >
+                  {folded && g.items.some((b) => b.tabs.some((x) => x.agent)) && <Bot className="size-3 shrink-0 animate-pulse text-brand" aria-label={t.agentWorking} />}
+                  <span className="truncate">{g.name}</span>
+                  {folded && <span className="text-muted">{g.items.length}</span>}
+                </button>
+              )}
+              {g.items.filter((b) => !folded || b.id === state.activeId).map(stripItem)}
+            </Fragment>
           )
         })}
-        <div className="no-drag relative shrink-0">
+        </div>
+        <div className="no-drag shrink-0">
           <button className="flex items-center gap-1 rounded-md p-1.5 text-xs text-muted hover:bg-panel" title={t.allBrowsers} aria-label={t.allBrowsers} aria-expanded={list} onClick={() => setList(true)}>
             {closed > 0 && <span>{t.closedCount(closed)}</span>}
             <ChevronDown className="size-4" />
           </button>
           {list && (
-            <Overlay onOverlay={onOverlay} onClose={() => setList(false)} className="absolute left-0 top-10 max-h-[70vh] w-80 overflow-y-auto p-2">
-              <p className="px-3 pb-1 pt-1 text-xs font-medium text-muted">{t.allBrowsers}</p>
-              {state.browsers.map((b) => (
-                <div key={b.id} className="group flex items-center rounded-lg hover:bg-panel">
-                  <button
-                    className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left text-sm"
-                    onClick={() => {
-                      void api().browsers.activate(b.id)
-                      setList(false)
-                    }}
-                  >
-                    <span className="size-2.5 shrink-0 rounded-full" style={{ background: b.color, opacity: b.open ? 1 : 0.4 }} />
-                    <span className={`min-w-0 flex-1 truncate ${b.open ? '' : 'text-muted'}`}>{b.name}</span>
-                    <span className="shrink-0 text-xs text-muted">{b.open ? t.tabs(b.tabs.length) : t.closed}</span>
-                  </button>
-                  <button className="rounded p-1.5 text-muted opacity-0 hover:text-fg group-hover:opacity-100" aria-label={t.editBrowser} title={t.editBrowser} onClick={() => (setList(false), setEditing(b.id))}>
-                    <NotebookPen className="size-3.5" />
-                  </button>
-                  {b.open && (
-                    <button className="mr-1 rounded p-1.5 text-muted opacity-0 hover:text-fg group-hover:opacity-100" aria-label={t.closeBrowser} title={t.closeBrowser} onClick={() => void api().browsers.close(b.id)}>
-                      <Power className="size-3.5" />
-                    </button>
-                  )}
-                </div>
-              ))}
+            <Overlay onOverlay={onOverlay} onClose={() => setList(false)} className="absolute left-0 top-10 max-h-[70vh] w-96 overflow-y-auto p-2">
+              <BrowserList browsers={state.browsers} onDone={() => setList(false)} onEdit={(id) => (setList(false), setEditing(id))} />
             </Overlay>
           )}
           {edited && (
@@ -180,8 +189,8 @@ export function BrowserStrip({ state, account, view, onView, onOverlay, onNew }:
   )
 }
 
-const MenuItem = ({ icon, label, onClick, danger }: { icon: ReactNode; label: string; onClick: () => void; danger?: boolean }) => (
-  <button className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-panel ${danger ? 'text-danger' : ''}`} onClick={onClick}>
+const MenuItem = ({ icon, label, onClick, danger, title }: { icon: ReactNode; label: string; onClick: () => void; danger?: boolean; title?: string }) => (
+  <button title={title} className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-panel ${danger ? 'text-danger' : ''}`} onClick={onClick}>
     {icon}
     {label}
   </button>
@@ -257,12 +266,28 @@ export function BrowserPanel({ browser, onDone }: { browser: BrowserInfo; onDone
   const [note, setNote] = useState(browser.note)
   const [confirm, setConfirm] = useState(false)
   useEffect(() => setNote(browser.note), [browser.note])
-  const save = () => void api().browsers.update(browser.id, { name, note })
+  const groups = useGroupNames()
+  const [group, setGroup] = useState(browser.group)
+  const sent = useRef(browser.group)
+  const save = () => {
+    void api().browsers.update(browser.id, { name, note })
+    const g = cleanGroup(group)
+    if (g !== sent.current) moveToGroup(browser.id, (sent.current = g))
+  }
   return (
     <div className="space-y-3">
       <label className="block text-xs text-muted">
         {t.rename}
         <input value={name} onChange={(e) => setName(e.target.value)} onBlur={save} className="mt-1 w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm text-fg outline-none focus:border-brand" />
+      </label>
+      <label className="block text-xs text-muted">
+        {t.conn.group}
+        <input value={group} onChange={(e) => setGroup(e.target.value)} onBlur={save} list="browser-groups" maxLength={GROUP_MAX} placeholder={t.conn.groupPlaceholder} className="mt-1 w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm text-fg outline-none focus:border-brand" />
+        <datalist id="browser-groups">
+          {groups.map((g) => (
+            <option key={g} value={g} />
+          ))}
+        </datalist>
       </label>
       <label className="block text-xs text-muted">
         {t.note}
@@ -319,6 +344,7 @@ export function BrowserPanel({ browser, onDone }: { browser: BrowserInfo; onDone
                 }}
               />
             )}
+            <MenuItem icon={browser.hidden ? <Eye className="size-4" /> : <EyeOff className="size-4" />} label={browser.hidden ? t.unhide : t.hide} title={t.hideHint} onClick={() => (save(), void api().browsers.update(browser.id, { hidden: !browser.hidden }), onDone())} />
             <MenuItem icon={<Trash2 className="size-4" />} label={t.deleteBrowser} danger onClick={() => setConfirm(true)} />
           </div>
           <button

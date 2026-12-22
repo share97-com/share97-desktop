@@ -147,6 +147,10 @@ export type BrowserInfo = {
   /** Kullanıcının (ya da agent'ın) bu tarayıcıya eklediği not. */
   note: string
   color: string
+  /** Kullanıcının verdiği grup adı (`shared/groups.ts`); boş: grupsuz. */
+  group: string
+  /** Şeritte ve listelerde görünmez; oturumu, sekmeleri ve akışları çalışmaya devam eder. */
+  hidden: boolean
   tabs: BrowserTab[]
   activeTabId: string | null
 }
@@ -414,7 +418,9 @@ export type Api = {
     state(): Promise<BrowsersState>
     create(name?: string, url?: string, incognito?: boolean): Promise<string>
     remove(id: string): Promise<void>
-    update(id: string, patch: { name?: string; note?: string; color?: string }): Promise<void>
+    update(id: string, patch: { name?: string; note?: string; color?: string; hidden?: boolean }): Promise<void>
+    /** Gruba koyar (`''`: gruptan çıkarır). Sosyal hesabın tarayıcısında hesabın grubu da değişir. */
+    setGroup(id: string, group: string): Promise<void>
     /** Kapatır (çerezler ve sekmeler korunur); gizli tarayıcı kapanınca silinir. */
     close(id: string): Promise<void>
     activate(id: string | null): Promise<void>

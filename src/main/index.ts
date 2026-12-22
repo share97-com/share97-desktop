@@ -361,9 +361,10 @@ function registerIpc() {
   handle('browsers:create', (name, url, incognito) => b().create(optStr(name), optStr(url) ?? undefined, true, incognito === true).id)
   handle('browsers:remove', (id) => b().remove(str(id)))
   handle('browsers:update', (id, patch) => {
-    const p = (patch ?? {}) as { name?: unknown; note?: unknown; color?: unknown }
-    b().update(str(id), { name: optStr(p.name), note: p.note === undefined ? undefined : str(p.note, 10_000), color: optStr(p.color) ?? undefined })
+    const p = (patch ?? {}) as { name?: unknown; note?: unknown; color?: unknown; hidden?: unknown }
+    b().update(str(id), { name: optStr(p.name), note: p.note === undefined ? undefined : str(p.note, 10_000), color: optStr(p.color) ?? undefined, hidden: typeof p.hidden === 'boolean' ? p.hidden : undefined })
   })
+  handle('browsers:setGroup', (id, group) => accounts.setBrowserGroup(str(id), str(group, 200)))
   handle('browsers:close', (id) => b().close(str(id)))
   handle('browsers:activate', (id) => b().activate(id === null ? null : str(id)))
   handle('browsers:move', (id, to) => b().move(str(id), int(to)))
@@ -453,7 +454,7 @@ function registerIpc() {
   handle('chrome:openFolder', () => chrome.openFolder())
   handle('chrome:openChromeExtensions', () => chrome.openChromeExtensions())
 
-  handle('history:list', (q, id) => history.search(str(q, 500), id === null ? null : str(id)))
+  handle('history:list', (q, id) => history.search(str(q, 500), id === null ? null : [str(id)]))
   handle('history:suggest', (q) => {
     const query = str(q, 500).trim().toLowerCase()
     if (!query) return []
@@ -475,7 +476,7 @@ function registerIpc() {
   handle('history:page', (q, id, n) => {
     const pageSize = 50
     const page = Math.max(0, Math.min(10_000, Number(n) | 0))
-    return { ...history.page(str(q, 500), id === null ? null : str(id), page * pageSize, pageSize), pageSize }
+    return { ...history.page(str(q, 500), id === null ? null : [str(id)], page * pageSize, pageSize), pageSize }
   })
   handle('history:remove', (ts, url) => history.removeEntry(Number(ts), str(url)))
 

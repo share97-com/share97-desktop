@@ -66,6 +66,7 @@ const api: Api = {
     create: (name, url, incognito) => call('browsers:create', name, url, incognito),
     remove: (id) => call('browsers:remove', id),
     update: (id, patch) => call('browsers:update', id, patch),
+    setGroup: (id, group) => call('browsers:setGroup', id, group),
     close: (id) => call('browsers:close', id),
     activate: (id) => call('browsers:activate', id),
     move: (id, to) => call('browsers:move', id, to),

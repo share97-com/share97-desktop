@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { app, clipboard, dialog, Menu, session, WebContentsView, type BrowserWindow, type Input, type MenuItemConstructorOptions, type Session, type WebContents } from 'electron'
+import { cleanGroup } from '../shared/groups.ts'
 import { BROWSER_COLORS, type Bounds, type BrowserInfo, BrowserSettings, BrowsersState, type BrowserTab, type FindResult, type Shortcut, type Thumbnails } from '../shared/types.ts'
 import { acceptLanguages, chromeUserAgent, cleanWidth, DEFAULT_BROWSER_SETTINGS, isLayout, mobileUserAgent, normalize, pageWidth, parseProxy } from './browser-settings.ts'
 import { isWebUrl, toUrl } from './address.ts'
@@ -24,7 +25,7 @@ import { L } from './strings.ts'
 type Tab = BrowserTab & { view: WebContentsView; lastRecorded: string; /** Canlı penceredeyse genişliği (+ sayfa genişliği küçük kesirde: değişince ölçek yenileniyor); değilse 0. */ pip: number; used: number; asleep: { entries: Electron.NavigationEntry[]; index: number } | null; ua: string }
 type SavedTab = { id: string; url: string }
 type Browser = Omit<BrowserInfo, 'tabs' | 'savedTabs' | 'lastUrl'> & { tabs: Tab[]; saved: SavedTab[]; savedActive: string | null; session: Session | null; proxyAuth: { username: string; password: string } | null }
-type Saved = { browsers: { id: string; name: string; note: string; color: string; settings?: BrowserSettings; tabs: SavedTab[]; activeTabId: string | null }[] }
+type Saved = { browsers: { id: string; name: string; note: string; color: string; group?: string; hidden?: boolean; settings?: BrowserSettings; tabs: SavedTab[]; activeTabId: string | null }[] }
 
 const COLORS = BROWSER_COLORS.slice(0, -1)
 const HOME_URL = 'https://www.google.com'
@@ -94,7 +95,7 @@ export class Browsers {
     const saved = readJson<Saved>(dataPath('browsers.json'), { browsers: [] })
     this.thumbs = readJson<Thumbnails>(thumbsFile(), {})
     for (const b of saved.browsers) {
-      const browser = this.addBrowser({ id: b.id, name: b.name, note: b.note, color: b.color, incognito: false, settings: { ...DEFAULT_BROWSER_SETTINGS, ...b.settings } })
+      const browser = this.addBrowser({ id: b.id, name: b.name, note: b.note, color: b.color, group: b.group ?? '', hidden: b.hidden ?? false, incognito: false, settings: { ...DEFAULT_BROWSER_SETTINGS, ...b.settings } })
       browser.open = false
       browser.saved = b.tabs
       browser.savedActive = b.activeTabId
@@ -124,6 +125,8 @@ export class Browsers {
         name: b.name,
         note: b.note,
         color: b.color,
+        group: b.group,
+        hidden: b.hidden,
         incognito: b.incognito,
         open: b.open,
         savedTabs: b.saved.length,
@@ -139,7 +142,7 @@ export class Browsers {
 
   create(name?: string, url = HOME_URL, show = true, incognito = false): Browser {
     const fallback = incognito ? L().incognito : `${L().browser} ${this.list.length + 1}`
-    const b = this.addBrowser({ id: randomUUID(), name: name?.trim() || fallback, note: '', color: incognito ? '#6b7280' : COLORS[this.list.length % COLORS.length], incognito, settings: DEFAULT_BROWSER_SETTINGS })
+    const b = this.addBrowser({ id: randomUUID(), name: name?.trim() || fallback, note: '', color: incognito ? '#6b7280' : COLORS[this.list.length % COLORS.length], group: '', hidden: false, incognito, settings: DEFAULT_BROWSER_SETTINGS })
     const tab = this.addTab(b, toUrl(url))
     b.activeTabId = tab.id
     if (show) this.activate(b.id)
@@ -147,7 +150,7 @@ export class Browsers {
     return b
   }
 
-  private addBrowser(o: { id: string; name: string; note: string; color: string; incognito: boolean; settings: BrowserSettings }): Browser {
+  private addBrowser(o: { id: string; name: string; note: string; color: string; group: string; hidden: boolean; incognito: boolean; settings: BrowserSettings }): Browser {
     const b: Browser = { ...o, open: true, tabs: [], saved: [], savedActive: null, activeTabId: null, session: null, proxyAuth: null }
     this.list.push(b)
     return b
@@ -276,12 +279,14 @@ export class Browsers {
     await this.ses(b).clearData()
   }
 
-  update(id: string, patch: { name?: string; note?: string; color?: string }) {
+  update(id: string, patch: { name?: string; note?: string; color?: string; group?: string; hidden?: boolean }) {
     const b = this.get(id)
     if (!b) return
     if (typeof patch.name === 'string' && patch.name.trim()) b.name = patch.name.trim().slice(0, 80)
     if (typeof patch.note === 'string') b.note = patch.note.slice(0, 10_000)
     if (typeof patch.color === 'string' && /^#[0-9a-f]{6}$/i.test(patch.color)) b.color = patch.color
+    if (typeof patch.group === 'string') b.group = cleanGroup(patch.group)
+    if (typeof patch.hidden === 'boolean') b.hidden = patch.hidden
     this.changed()
   }
 
@@ -315,7 +320,7 @@ export class Browsers {
     b.activeTabId = null
     b.open = false
     // Etkin tarayıcı kapanınca sıradaki açık tarayıcı, yoksa ana sayfa.
-    if (this.activeId === id) this.activate(this.list.find((x) => x.open)?.id ?? null)
+    if (this.activeId === id) this.activate(this.list.find((x) => x.open && !x.hidden)?.id ?? null)
     else this.changed()
   }
 
@@ -637,6 +642,14 @@ export class Browsers {
     return t
   }
 
+  /** Yüklü sekmelerin sayfaları, uyuyanı uyandırmadan ve tarayıcıyı açmadan (grup içinde arama). */
+  loaded(browserId: string): { tab_id: string; title: string; url: string; wc: WebContents }[] {
+    return (this.get(browserId)?.tabs ?? []).flatMap((t) => {
+      const wc = t.asleep ? undefined : live(t)
+      return wc ? [{ tab_id: t.id, title: t.title, url: t.url, wc }] : []
+    })
+  }
+
   contents(browserId: string, tabId?: string): WebContents | undefined {
     const t = this.tab(browserId, tabId)
     return t && live(t)
@@ -881,7 +894,7 @@ export class Browsers {
     this.save(() => ({
       browsers: this.list
         .filter((b) => !b.incognito)
-        .map((b) => ({ id: b.id, name: b.name, note: b.note, color: b.color, settings: b.settings, activeTabId: b.open ? b.activeTabId : b.savedActive, tabs: b.open ? b.tabs.map((t) => ({ id: t.id, url: t.url })) : b.saved })),
+        .map((b) => ({ id: b.id, name: b.name, note: b.note, color: b.color, group: b.group, hidden: b.hidden, settings: b.settings, activeTabId: b.open ? b.activeTabId : b.savedActive, tabs: b.open ? b.tabs.map((t) => ({ id: t.id, url: t.url })) : b.saved })),
     }))
   }
 }

@@ -28,6 +28,7 @@ test('mcp: initialize, list, call, unknown tool, notification', async () => {
   assert.equal(init.result.protocolVersion, '2025-06-18')
   assert.equal(init.result.serverInfo.version, '9.9.9')
   assert.match(init.result.instructions, /list_browsers/)
+  assert.match(init.result.instructions, /search_browsers \{query, group\}/)
   const prompts = (await rpc({ id: 6, method: 'prompts/list' }, host, signal)) as { result: { prompts: { name: string }[] } }
   const prompt = (await rpc({ id: 7, method: 'prompts/get', params: { name: prompts.result.prompts[0].name } }, host, signal)) as { result: { messages: { content: { text: string } }[] } }
   assert.match(prompt.result.messages[0].content.text, /chat_wait/)

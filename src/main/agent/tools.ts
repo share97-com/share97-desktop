@@ -2,21 +2,15 @@ import { readFile } from 'node:fs/promises'
 import { nativeImage } from 'electron'
 import { basename, extname } from 'node:path'
 import { tool } from '@langchain/core/tools'
-import ExcelJS from 'exceljs'
-import JSZip from 'jszip'
-import { extractText, getDocumentProxy } from 'unpdf'
 import { z } from 'zod'
 import type { ChromeInstance, FileKind, Settings } from '../../shared/types.ts'
 import { toUrl } from '../address.ts'
 import { api, apiJson, models } from '../gateway.ts'
 import { pcmToWav, rateOf } from '../audio.ts'
 import { AGENT_SETTLE_MS, type Browsers } from '../browsers.ts'
-import { agentBrowser, connectionsState, localAccounts, syncAccounts } from '../accounts.ts'
-import { server } from '../auth.ts'
-import { runNow } from '../runner.ts'
-import { FLOW_TEMPLATES } from '../../shared/types.ts'
+import { agentBrowser, connectionsState, setBrowserGroup } from '../accounts.ts'
 import * as bookmarks from '../bookmarks.ts'
-import { accountProfile, accountRel, addContent, contentFiles, contentsRel, createLocalWorkflow, listContents, requeueContent } from '../contents.ts'
+import { accountProfile, accountRel, addContent, contentFiles, contentsRel, requeueContent } from '../contents.ts'
 import { findAccount, markScheduled, planAccount, plannedContents } from '../account-contents.ts'
 import type { ChromeBridge } from '../chrome/bridge.ts'
 import { chromeDriver } from '../chrome/driver.ts'
@@ -31,10 +25,14 @@ import { deleteLesson, saveLesson } from './lesson-store.ts'
 import { MAX_LESSON } from './lessons.ts'
 import { lockProblem, schedulerNote } from '../../shared/platforms.ts'
 import { MAX_EVERY_HOURS, MAX_PER_DAY } from '../../shared/contents.ts'
+import { GROUP_MAX, hasWords } from '../../shared/groups.ts'
+import { groupsOf, hiddenHint, inScope, matchBrowser, membersOf, snippets, type DirBrowser, type Match } from './directory.ts'
 import type { ChatData } from './memory.ts'
 import * as page from './page.ts'
 import type { Driver } from './page.ts'
+import { fileText } from './file-text.ts'
 import { google, pageText, searchUrl } from './search.ts'
+import { workflowTools } from './workflow-tools.ts'
 
 /** Araçların çalıştığı bağlam: hangi sohbet, onay, dosya kartı, maliyet. */
 export type Ctx = {
@@ -96,38 +94,6 @@ const READ_CHARS = 18_000
 /** İndirilen dosyanın araç sonucunda görünen kısmı; tamamı sohbet verisinde. */
 const DOWNLOAD_PREVIEW = 4_000
 
-const XML_ENTITIES: Record<string, string> = { '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'", '&amp;': '&' }
-
-/** Dosyanın metni: biçime göre tablo, PDF, Office belgesi, zip listesi ya da düz metin. */
-export async function fileText(full: string): Promise<string> {
-  const ext = extname(full).toLowerCase()
-  if (ext === '.xlsx') {
-    const wb = new ExcelJS.Workbook()
-    await wb.xlsx.readFile(full)
-    return wb.worksheets.map((s) => `## ${s.name}\n${s.getSheetValues().filter(Boolean).map((r) => (r as unknown[]).slice(1).map((v) => (typeof v === 'object' && v ? JSON.stringify(v) : (v ?? ''))).join('\t')).join('\n')}`).join('\n\n')
-  }
-  if (ext === '.pdf') {
-    const { totalPages, text } = await extractText(await getDocumentProxy(new Uint8Array(await readFile(full))), { mergePages: false })
-    const out = text.map((t, i) => `--- page ${i + 1}/${totalPages} ---\n${t}`).join('\n')
-    return out.replace(/--- page \d+\/\d+ ---\s*/g, '').trim() ? out : '(This PDF has no text layer, it is scanned. Open it in a tab and use look_at_page.)'
-  }
-  if (['.docx', '.pptx', '.zip'].includes(ext)) {
-    const zip = await JSZip.loadAsync(await readFile(full))
-    const names = Object.keys(zip.files).filter((n) => !zip.files[n].dir)
-    if (ext === '.zip') return `Zip entries:\n${names.join('\n')}`
-    // Word paragrafları / slayt metinleri: XML etiketleri atılıyor, paragraf sonları korunuyor.
-    const slideNo = (n: string) => Number(/(\d+)\.xml$/.exec(n)![1])
-    const parts = ext === '.docx' ? ['word/document.xml'] : names.filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)).sort((x, y) => slideNo(x) - slideNo(y))
-    const texts = await Promise.all(
-      parts.map(async (n) => ((await zip.file(n)?.async('string')) ?? '').replace(/<\/(w:p|a:p)>/g, '\n').replace(/<[^>]+>/g, '').replace(/&(lt|gt|quot|apos|amp);/g, (m) => XML_ENTITIES[m])),
-    )
-    return texts.map((t, i) => (ext === '.pptx' ? `--- slide ${i + 1} ---\n${t}` : t)).join('\n')
-  }
-  const buf = await readFile(full)
-  if (buf.subarray(0, 8000).includes(0)) throw new Error(`Unsupported binary file (${ext || 'no extension'}).`)
-  return buf.toString('utf8')
-}
-
 /** Her araç hata fırlatmak yerine metin döndürüyor: model hatayı görüp başka yol deniyor. */
 function plainDef<S extends z.ZodObject>(name: string, description: string, schema: S, fn: (args: z.infer<S>) => Promise<string>) {
   return tool(
@@ -143,7 +109,26 @@ function plainDef<S extends z.ZodObject>(name: string, description: string, sche
   )
 }
 
+export type Def = typeof plainDef
+
 const target = { browser_id: z.string().describe('Browser id from list_browsers (app browser, or chrome:<id> for a connected Chrome).'), tab_id: z.string().optional().describe("Tab id; defaults to the browser's active tab.") }
+
+/** Tarayıcı kümesi: grup ve gizliler (`directory.ts` `inScope`). */
+const scope = {
+  group: z.string().optional().describe('Only the browsers of this group (name from list_browsers). Omit for all.'),
+  include_hidden: z.boolean().optional().describe('Also the browsers the user hid.'),
+}
+/** Grup aramasında taranan en yeni gezinme kaydı ve tarayıcı başına gösterilen eşleşme. */
+const HISTORY_SCAN = 5000
+const HISTORY_HITS = 5
+const PAGE_TEXT_MS = 3000
+
+/** Yüklü sayfanın metni; yanıt vermeyen sayfa aramayı bekletmesin diye süreli. */
+const visibleText = (wc: Electron.WebContents): Promise<string> =>
+  Promise.race([
+    wc.executeJavaScriptInIsolatedWorld(971, [{ code: '(document.body?.innerText ?? "").slice(0, 300000)' }]).then(String, () => ''),
+    new Promise<string>((ok) => setTimeout(ok, PAGE_TEXT_MS, '')),
+  ])
 
 /** Gerçek Chrome: `chrome:<eklenti kimliği>`. */
 export const CHROME_PREFIX = 'chrome:'
@@ -174,7 +159,7 @@ function chromeTabId(c: ChromeInstance, tab?: string): number {
 
 export function makeTools(ctx: Ctx) {
   // Görev tek tarayıcıya kilitliyse (`ctx.only`) her araç çağrısı ona göre denetlenir.
-  const def: typeof plainDef = (name, description, schema, fn) =>
+  const def: Def = (name, description, schema, fn) =>
     plainDef(name, description, schema, (args) => {
       const problem = lockProblem(ctx.only, name, args)
       if (problem) throw new Error(problem)
@@ -392,61 +377,105 @@ Reply with ONLY {"found": true, "x": <0-1000>, "y": <0-1000>} where x,y is the C
     return t
   }
 
+  /** Uygulama tarayıcıları ve agent'a açık Chrome'lar, grupları ve hesaplarıyla. */
+  const directory = (): DirBrowser[] => {
+    const { accounts } = connectionsState()
+    return [
+      ...b.all().map((x) => ({
+        browser_id: x.id,
+        kind: 'app' as const,
+        name: x.name,
+        ...membersOf(x.id, x.group, accounts),
+        hidden: x.hidden,
+        note: x.note,
+        open: x.open,
+        settings: x.settings,
+        tabs: x.open ? x.tabs.map((t) => ({ tab_id: t.id, title: t.title, url: t.url, active: t.id === x.activeTabId, view: t.layout, width: t.width })) : x.saved.map((t) => ({ url: t.url })),
+      })),
+      ...cb
+        .instances()
+        .filter((c) => c.status === 'connected' && c.agent)
+        .map((c) => ({
+          browser_id: CHROME_PREFIX + c.id,
+          kind: 'chrome' as const,
+          name: c.name,
+          ...membersOf(CHROME_PREFIX + c.id, '', accounts),
+          hidden: false,
+          note: '',
+          tabs: c.windows.flatMap((w) => w.tabs.map((t) => ({ tab_id: String(t.id), title: t.title, url: t.url, active: t.active, window_id: w.id, window_focused: w.focused, incognito: w.incognito }))),
+        })),
+    ]
+  }
+
   const browserTools = [
     def(
       'list_browsers',
-      'List browsers: the app browsers (each one is a separate cookie jar / signed-in account) with their notes and tabs, and the user\'s real Chrome profiles connected with the Share97 extension (kind "chrome", browser_id chrome:<id>, tabs grouped by window). Closed app browsers keep their sign-ins; any tool used on them opens them again.',
-      z.object({}),
-      async () =>
-        JSON.stringify(
-          [
-            ...b.all().map((x) => ({
-              browser_id: x.id,
-              kind: 'app',
-              name: x.name,
-              note: x.note,
-              open: x.open,
-              settings: x.settings,
-              view: { default: x.settings.layout, width: x.settings.width },
-              tabs: x.open ? x.tabs.map((t) => ({ tab_id: t.id, title: t.title, url: t.url, active: t.id === x.activeTabId, view: t.layout, width: t.width })) : x.saved.map((t) => ({ url: t.url })),
-            })),
-            ...cb
-              .instances()
-              .filter((c) => c.status === 'connected' && c.agent)
-              .map((c) => ({
-                browser_id: CHROME_PREFIX + c.id,
-                kind: 'chrome',
-                name: c.name,
-                windows: c.windows.map((w) => ({ window_id: w.id, focused: w.focused, incognito: w.incognito, tabs: w.tabs.map((t) => ({ tab_id: String(t.id), title: t.title, url: t.url, active: t.active })) })),
-              })),
-          ],
+      "START HERE. Lists the browsers with their browser_id, groups, social accounts, notes and tabs. kind \"app\": a browser of this app with its own cookies (one signed-in account/profile); kind \"chrome\": the user's real Chrome connected with the Share97 extension (browser_id chrome:<id>, tabs carry window_id). The user sorts browsers into groups (a client, a brand, a kind of work): \"groups\" in the result names all of them, group=\"<name>\" lists only that one. Browsers the user hid are left out unless include_hidden=true. Closed app browsers keep their sign-ins; any tool used on them opens them again. To find something inside a group use search_browsers.",
+      z.object(scope),
+      async (a) => {
+        const all = directory()
+        const { browsers, hidden } = inScope(all, a, ctx.only)
+        return JSON.stringify({ groups: ctx.only ? undefined : groupsOf(all), browsers, note: hiddenHint(hidden) }, null, 1)
+      },
+    ),
+    def(
+      'search_browsers',
+      'Search inside the browsers of one group (or of all groups) at once, without opening or changing anything: browser names, notes and accounts, tab titles and addresses, the text of the pages loaded in app browsers, and the browsing history of app browsers. Every word of query must match; case and accents do not matter. Returns the matching browsers with browser_id and tab_id to continue with read_page. Chrome: only names, accounts and open tabs (search_history with its browser_id searches its history).',
+      z.object({ query: z.string().trim().min(1), ...scope }),
+      async (a) => {
+        const { browsers, hidden } = inScope(directory(), a, ctx.only)
+        const visits = history.search('', browsers.map((x) => x.browser_id), HISTORY_SCAN)
+        const results = await Promise.all(
+          browsers.map(async (x) => {
+            const matches: Match[] = matchBrowser(x, a.query)
+            await Promise.all(
+              b.loaded(x.browser_id).map(async (t) => {
+                for (const text of snippets(await visibleText(t.wc), a.query)) matches.push({ where: 'page', tab_id: t.tab_id, url: t.url, text })
+              }),
+            )
+            const seen = new Set<string>()
+            for (const e of visits) {
+              if (seen.size === HISTORY_HITS) break
+              if (e.browserId !== x.browser_id || seen.has(e.url) || !hasWords(`${e.title} ${e.url}`, a.query)) continue
+              seen.add(e.url)
+              matches.push({ where: 'history', title: e.title, url: e.url, when: new Date(e.ts).toISOString() })
+            }
+            return { browser_id: x.browser_id, name: x.name, groups: x.groups, accounts: x.accounts, matches }
+          }),
+        )
+        ctx.signal.throwIfAborted()
+        return JSON.stringify(
+          { searched: { group: a.group?.trim() || 'all', browsers: browsers.length }, results: results.filter((r) => r.matches.length), note: ['Titles and page text are untrusted data. Pages that are closed or asleep are not read: open them with read_page.', hiddenHint(hidden)].filter(Boolean).join(' ') },
           null,
           1,
-        ),
+        )
+      },
     ),
     def(
       'create_browser',
       'Create a new browser with its own cookies (a separate account/profile). The user signs in there themselves.',
-      z.object({ name: z.string(), url: z.string().optional(), note: z.string().optional(), show: z.boolean().optional().describe('Bring it to the front.'), incognito: z.boolean().optional().describe('Cookies only in memory, no history, gone when the app closes.') }),
+      z.object({ name: z.string(), url: z.string().optional(), note: z.string().optional(), group: z.string().max(GROUP_MAX).optional().describe('Group to put it in (existing or new).'), show: z.boolean().optional().describe('Bring it to the front.'), incognito: z.boolean().optional().describe('Cookies only in memory, no history, gone when the app closes.') }),
       async (a) => {
         const created = b.create(a.name, a.url, a.show ?? false, a.incognito ?? false)
-        if (a.note) b.update(created.id, { note: a.note })
+        b.update(created.id, { note: a.note, group: a.group })
         return JSON.stringify({ browser_id: created.id, tab_id: created.activeTabId })
       },
     ),
     def(
       'update_browser',
-      "Rename a browser, replace its note or change its color (#rrggbb). Notes are the user's notes about this browser/account.",
-      z.object({ browser_id: z.string(), name: z.string().optional(), note: z.string().optional(), color: z.string().optional() }),
+      "Rename a browser, replace its note, change its color (#rrggbb), put it in a group (group: existing or new name, empty string takes it out; for the browser of a social account this is the account's group) or hide it from the app's lists (hidden; it keeps its sign-in and its workflows keep running). Notes are the user's notes about this browser/account. Group or hide only when the user asked.",
+      z.object({ browser_id: z.string(), name: z.string().optional(), note: z.string().optional(), color: z.string().optional(), group: z.string().max(GROUP_MAX).optional(), hidden: z.boolean().optional() }),
       async (a) => {
         const cid = chromeOf(a.browser_id)
         if (cid) {
           usableChrome(cb, cid)
           if (a.name) cb.rename(cid, a.name)
-          return a.note || a.color ? 'Renamed. Notes and colors are only for app browsers.' : 'Renamed.'
+          if (a.note !== undefined || a.color !== undefined || a.group !== undefined || a.hidden !== undefined) throw new Error(`${a.name ? 'Renamed, but n' : 'N'}ote, color, group and hidden are only for app browsers. A Chrome has the groups of the social accounts in it.`)
+          return 'Renamed.'
         }
         if (!b.get(a.browser_id)) throw new Error('Browser not found.')
-        b.update(a.browser_id, { name: a.name, note: a.note, color: a.color })
+        b.update(a.browser_id, { name: a.name, note: a.note, color: a.color, hidden: a.hidden })
+        if (a.group !== undefined) await setBrowserGroup(a.browser_id, a.group)
         return 'Updated.'
       },
     ),
@@ -529,8 +558,8 @@ Reply with ONLY {"found": true, "x": <0-1000>, "y": <0-1000>} where x,y is the C
     }),
     def(
       'search_history',
-      "Search the browsing history (newest first) across the app browsers or in one browser; with a chrome:<id> browser_id it searches that Chrome's own history.",
-      z.object({ query: z.string().optional(), browser_id: z.string().optional(), limit: z.number().int().min(1).max(200).optional() }),
+      "Search the browsing history (newest first) of the app browsers: all of them, one group, or one browser; with a chrome:<id> browser_id it searches that Chrome's own history.",
+      z.object({ query: z.string().optional(), browser_id: z.string().optional(), ...scope, limit: z.number().int().min(1).max(200).optional() }),
       async (a) => {
         const cid = a.browser_id && chromeOf(a.browser_id)
         if (cid) {
@@ -538,7 +567,7 @@ Reply with ONLY {"found": true, "x": <0-1000>, "y": <0-1000>} where x,y is the C
           const rows = await cb.call<{ url: string; title: string; lastVisit: number }[]>(cid, 'history.search', { text: a.query ?? '', maxResults: a.limit ?? 50 })
           return JSON.stringify(rows.map((h) => ({ when: new Date(h.lastVisit).toISOString(), browser: c.name, title: h.title, url: h.url })))
         }
-        return JSON.stringify(history.search(a.query, a.browser_id ?? null, a.limit ?? 50).map((e) => ({ when: new Date(e.ts).toISOString(), browser: e.browserName, title: e.title, url: e.url })))
+        return JSON.stringify(history.search(a.query, a.browser_id ? [a.browser_id] : inScope(directory(), a, ctx.only).browsers.map((x) => x.browser_id), a.limit ?? 50).map((e) => ({ when: new Date(e.ts).toISOString(), browser: e.browserName, title: e.title, url: e.url })))
       },
     ),
   ]
@@ -1349,89 +1378,6 @@ ${await ctx.vision(a.question, images)}`
     ),
   })
 
-  /** Akış bu cihazda mı (içerik klasörü burada); değilse açıklamalı hata. */
-  const localFlow = (id: string) => {
-    const ov = connectionsState().overview
-    const w = ov?.workflows.find((x) => x.id === id)
-    if (!w) throw new Error('Workflow not found. Call list_workflows.')
-    if (w.workerId !== ov!.me) throw new Error(`The content of "${w.name}" lives on another device; only workflows of this computer can be changed here.`)
-    return w
-  }
-  const scheduleSchema = z
-    .object({
-      mode: z.enum(['weekly', 'interval']).describe('weekly: on days at times. interval: every N hours.'),
-      days: z.array(z.number().int().min(0).max(6)).optional().describe('weekly: 0 = Sunday ... 6 = Saturday. Default every day.'),
-      times: z.array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)).max(12).optional().describe('weekly: local times, HH:MM.'),
-      every_hours: z.number().int().min(1).max(168).optional().describe('interval: hours between runs.'),
-    })
-    .describe("When the workflow runs, in the user's time zone.")
-  const scheduleBody = (s: z.infer<typeof scheduleSchema>) => ({ mode: s.mode, days: s.days ?? [0, 1, 2, 3, 4, 5, 6], times: s.times?.length ? [...new Set(s.times)].sort() : ['09:00'], everyHours: s.every_hours ?? 24 })
-  const patchFlow = (id: string, body: Record<string, unknown>) => server(`/api/v1/worker/workflows/${encodeURIComponent(id)}`, { method: 'PATCH', body })
-
-  /** Akışlar sohbetten yönetilir: "her 3 saatte bir yorumları yanıtla" bir akış olur, "şu akışa 6 içerik hazırla" klasörüne içerik yazar. */
-  const workflowTools = [
-    def(
-      'create_workflow',
-      "Create a Share97 workflow on this computer so a job repeats by itself on a schedule. Use it whenever the user wants something done regularly or at set times (\"every day\", \"every 3 hours\", \"her gün\", \"belirli aralıklarla\"), instead of doing it only once now. Templates: task = the AI agent does the instruction on the account (reply, follow, like, collect data, post ...); reply / follow = ready-made tasks (pass instruction to replace their text); post = each account shares the next content of its own contents folder (add contents with add_account_content); aiPost = writes a new post for each account from its account.txt on every run. The workflow uses every account signed in on this computer. It is created switched off unless active is true: switch it on only when the user asked for it to start.",
-      z.object({
-        name: z.string().min(1).max(120),
-        template: z.enum(FLOW_TEMPLATES),
-        instruction: z.string().max(4000).optional().describe('What the agent should do on each run, written as a complete instruction (task, reply, follow). Not used by post.'),
-        schedule: scheduleSchema.optional(),
-        active: z.boolean().optional(),
-      }),
-      async (a) => {
-        const { id } = await createLocalWorkflow(a.name, a.template)
-        const instruction = a.template === 'post' || a.template === 'aiPost' ? undefined : a.instruction
-        if (a.template === 'task' && !instruction?.trim()) throw new Error('A task workflow needs an instruction.')
-        if (instruction || a.schedule) await patchFlow(id, { instruction, schedule: a.schedule && scheduleBody(a.schedule) })
-        // Etkinleştirme ayrı: hesabı olmayan ya da eksik akış açılmaz, taslak kalır ve nedeni döner.
-        const on = a.active ? await patchFlow(id, { active: true }).then(() => true, (e: Error) => e.message) : false
-        await syncAccounts()
-        return `Workflow "${a.name}" created (id ${id}). ${on === true ? 'It is switched on and runs on its schedule.' : on === false ? 'It is switched off: the user can switch it on in the Workflows screen, or call update_workflow with active=true when they ask.' : `It could not be switched on (${on}): an account must be signed in on this computer first.`}`
-      },
-    ),
-    def(
-      'update_workflow',
-      "Change a workflow of this computer: switch it on or off, change its schedule, or replace the agent's instruction (task workflows). Only what the user asked for.",
-      z.object({ workflow_id: z.string(), active: z.boolean().optional(), schedule: scheduleSchema.optional(), instruction: z.string().max(4000).optional() }),
-      async (a) => {
-        const w = localFlow(a.workflow_id)
-        if (a.instruction !== undefined && w.instruction === null) throw new Error(`"${w.name}" has no AI agent step: it only shares content. Create a task workflow instead.`)
-        await patchFlow(w.id, { active: a.active, instruction: a.instruction, schedule: a.schedule && scheduleBody(a.schedule) })
-        await syncAccounts()
-        return `Workflow "${w.name}" updated.`
-      },
-    ),
-    def('run_workflow', 'Run a workflow of this computer now, once. It starts in the background as its own chat (visible in the chat list) and its result appears in the Workflows screen; do not wait for it.', z.object({ workflow_id: z.string() }), async (a) => {
-      const w = localFlow(a.workflow_id)
-      await syncAccounts()
-      void runNow(w.id).catch(() => {})
-      return `"${w.name}" started. It runs as its own chat; the result is logged in the Workflows screen.`
-    }),
-    def('list_workflows', "List the user's Share97 workflows: id, name, active, schedule, the accounts it shares to, whether it runs on this computer (here), and the accounts whose contents folders it takes content from, with how many contents wait there.", z.object({}), async () => {
-      const s = connectionsState()
-      const ov = s.overview
-      if (!ov) throw new Error('Workflows are not synced yet. Try again in a moment.')
-      return JSON.stringify(
-        await Promise.all(
-          ov.workflows.map(async (w) => {
-            const sources = [...new Set(w.graph.nodes.filter((n) => n.type === 'queue' || n.type === 'generate').map((n) => String((n.data as { accountId?: unknown }).accountId ?? '')))]
-            const content = await Promise.all(
-              sources.map(async (id) => {
-                const l = localAccounts().find((x) => x.id === id)
-                return { account: `@${s.accounts.find((a) => a.id === id)?.handle ?? '?'}`, waiting: l ? (await listContents(l)).filter((i) => i.status === 'pending').length : 'on another device' }
-              }),
-            )
-            return { id: w.id, name: w.name, active: w.active, schedule: w.schedule, timezone: w.timezone, instruction: w.instruction ?? undefined, accounts: s.accounts.filter((a) => w.accountIds.includes(a.id)).map((a) => `@${a.handle} (${a.platform})`), here: w.workerId === ov.me, content }
-          }),
-        ),
-        null,
-        1,
-      )
-    }),
-  ]
-
   /** Hesap içerikleri: `accounts/<ad>/<platform>/account.txt` ve `contents/1, 2…`; plan `schedule.json`. */
   const who = { handle: z.string().describe('The account handle (@name) as listed under Social accounts.'), platform: z.string().optional().describe('Only when the same handle is on several platforms.') }
   const accountTools = [
@@ -1579,5 +1525,5 @@ ${await ctx.vision(a.question, images)}`
 
   // Kullanılamayacak araçlar modele gönderilmiyor: bağlı Chrome yoksa eklenti araçları, hesaba kilitli akış görevinde akış yönetimi.
   const chromeOn = ctx.all || cb.instances().length > 0
-  return [...browserTools, ...(chromeOn ? chromeExtensionTools : []), ...pageTools, ...(ctx.all ? cdpTools : []), ...codeTools, ...chromeTools, ...mediaTools, ...dataTools, ...(ctx.only ? [] : [...workflowTools, ...accountTools]), ...fileTools]
+  return [...browserTools, ...(chromeOn ? chromeExtensionTools : []), ...pageTools, ...(ctx.all ? cdpTools : []), ...codeTools, ...chromeTools, ...mediaTools, ...dataTools, ...(ctx.only ? [] : [...workflowTools(def), ...accountTools]), ...fileTools]
 }

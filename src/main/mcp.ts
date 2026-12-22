@@ -23,7 +23,8 @@ export type McpHost = { version: string; tools(): McpTool[]; call(name: string, 
 
 /** İstemcinin sistem istemine giren kısa kullanım kılavuzu (`initialize.instructions`). */
 export const INSTRUCTIONS = `Share97 Desktop: the user's social media accounts, the app's own browsers (and connected Chrome profiles), workflows and files on this computer.
-- Start with list_browsers: every page tool takes a browser_id (and tab_id). An account is worked on in its own browser. open_tab opens a tab; read_page lists the elements with refs for click and type_text; look_at_page and click_by_vision give you the screenshot itself.
+- Start with list_browsers: it returns the groups and the browsers. Every page tool takes a browser_id (and tab_id). An account is worked on in its own browser. open_tab opens a tab; read_page lists the elements with refs for click and type_text; look_at_page and click_by_vision give you the screenshot itself.
+- Groups: the user sorts browsers into groups (a client, a brand, a kind of work). To work on one, pass its name: list_browsers {group} lists only its browsers and accounts, search_browsers {query, group} searches inside it (notes, accounts, tabs, open page text, history) and returns browser_id and tab_id, search_history {query, group} searches its history. Stay inside the group the user named. Browsers the user hid are left out (a note says how many) unless include_hidden is true. update_browser {group, hidden} changes them, only when the user asks.
 - One tab does one thing at a time: do not call page tools of the same browser in parallel.
 - Media is published in its original size: after an upload choose "Original" in the platform's crop control. media_info gives the size, crop_image crops only when asked.
 - The app's approval policy applies to you: a call may wait for the user's approval in the app, or come back rejected. Do not retry a rejected action.

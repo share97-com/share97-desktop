@@ -8,6 +8,7 @@ import { ChatDataPanel } from './ChatData.tsx'
 import { api, fileUrl, useConnections, useModels, useSettings } from './hooks.ts'
 import { cost as costFormat, t } from './i18n.ts'
 import { ATTACH_EVENT, FileActions } from './FileActions.tsx'
+import { byGroup } from '../../shared/groups.ts'
 import { toast } from './Toast.tsx'
 import { PlatformBadge } from './ui.tsx'
 
@@ -652,6 +653,15 @@ function Composer({ chatId, running, cost, queued, dataCount, onData, lastSent, 
       {accounts.length > 0 && (
         <div className="mb-2 flex flex-wrap items-center gap-1.5" role="group" aria-label={t.chatAccounts} title={t.chatAccountsHint}>
           <span className="text-xs text-muted">{t.chatAccounts}</span>
+          {byGroup(accounts, (x) => x.group).filter((g) => g.name && g.items.length > 1).map((g) => {
+            const ids = g.items.map((x) => x.id)
+            const all = ids.every((id) => picked.includes(id))
+            return (
+              <button key={g.name} type="button" aria-pressed={all} title={t.selectGroup(g.name)} className={`flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium ${all ? 'border-brand bg-brand/10 text-fg' : 'border-line-2 text-muted hover:bg-raised hover:text-fg'}`} onClick={() => setPicked(all ? picked.filter((id) => !ids.includes(id)) : [...new Set([...picked, ...ids])])}>
+                <Users className="size-3.5" aria-hidden /> {g.name}
+              </button>
+            )
+          })}
           {accounts.map((x) => {
             const on = picked.includes(x.id)
             return (

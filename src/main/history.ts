@@ -40,19 +40,19 @@ export function record(e: HistoryEntry) {
 }
 
 /** En yeni önce; sorgu adres ve başlıkta aranıyor. */
-export function search(query = '', browserId: string | null = null, limit = 500): HistoryEntry[] {
-  return page(query, browserId, 0, limit).items
+export function search(query = '', browserIds: string[] | null = null, limit = 500): HistoryEntry[] {
+  return page(query, browserIds, 0, limit).items
 }
 
-/** Ayarlardaki geçmiş ekranı için sayfa sayfa (en yeni önce) ve toplam eşleşme. */
-export function page(query: string, browserId: string | null, offset: number, limit: number): { items: HistoryEntry[]; total: number } {
+/** Ayarlardaki geçmiş ekranı için sayfa sayfa (en yeni önce) ve toplam eşleşme. `browserIds`: yalnız bu tarayıcılar (`null`: hepsi). */
+export function page(query: string, browserIds: string[] | null, offset: number, limit: number): { items: HistoryEntry[]; total: number } {
   const q = query.trim().toLowerCase()
   const items: HistoryEntry[] = []
   let total = 0
   const all = load()
   for (let i = all.length - 1; i >= 0; i--) {
     const e = all[i]
-    if (browserId && e.browserId !== browserId) continue
+    if (browserIds && !browserIds.includes(e.browserId)) continue
     if (q && !e.url.toLowerCase().includes(q) && !e.title.toLowerCase().includes(q)) continue
     if (total >= offset && items.length < limit) items.push(e)
     total++

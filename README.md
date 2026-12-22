@@ -15,7 +15,7 @@ Most social media schedulers post only through official APIs, which leaves out p
 - **AI agent workflows**: one click creates a ready workflow (auto posting, AI posting, auto reply, follow accounts, or your own agent task). The agent node does any instruction on your account on schedule.
 - **Run it from chat**: write what you want ("share this on X", "reply to today's comments", "do this every 3 hours") and the agent does it in the right account, or sets it up as a workflow. Every workflow job opens as a chat you can watch live.
 - **AI content generation**: when the queue runs dry, AI writes the caption and image for the next post, in up to 15 languages.
-- **Multiple accounts and profiles**: add several profiles per platform, group them, and run each in its own isolated browser with its own cookies.
+- **Multiple accounts and profiles**: add several profiles per platform, run each in its own isolated browser with its own cookies, sort the browsers into groups (client, brand), and hide the ones you do not need to see. The agent and MCP clients can search inside one group.
 - **Chrome extension**: let the agent work in tabs of your everyday Google Chrome, where you are already signed in.
 - **Runs in the background**: keeps working in the tray, can start with Windows, and can keep the computer awake for scheduled posts.
 - **Backups**: one click saves every setting, browser and sign-in (cookies) into a compressed `.share97` file in Documents\Share97\Yedekler. Update it any time, show it in its folder, or restore it after a reinstall or on a new computer.

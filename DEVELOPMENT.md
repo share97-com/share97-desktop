@@ -100,13 +100,25 @@ src/main/        ana süreç
   contents.ts    Akışların yerel içerik klasörleri ve akış eşitlemesi
   auto.ts        otomatik paylaşım turu
   power.ts       sürekli çalışma (Windows güç ayarları)
-  agent/         LangChain agent, araçlar, sayfa kontrolü
+  agent/         LangChain agent
+    index.ts           sohbetler, turlar, alt agent'lar, MCP çağrıları
+    prompt.ts          sistem istemi
+    model.ts           sohbet ve embedding modelleri (geçit)
+    tools.ts           araçlar; akış araçları workflow-tools.ts, dosya metni file-text.ts
+    directory.ts       tarayıcı dizini: grup, gizleme, grup içinde arama (saf, testli)
   browsers.ts    tarayıcı profilleri ve sekmeler
   chrome/        eklenti köprüsü
-src/shared/      tipler, platform tablosu, yerel içerik kuralları, akış motoru (workflow.ts)
+src/shared/      tipler, platform tablosu, tarayıcı grupları (groups.ts), yerel içerik kuralları, akış motoru (workflow.ts)
 src/renderer/    React arayüzü (Hallmark, Lumen teması: styles.css + tokens.css)
 share97-chrome/  Chrome eklentisi
 ```
+
+## Tarayıcı grupları
+
+Her tarayıcının bir `group` adı (boş: grupsuz) ve `hidden` işareti var (`browsers.json`). Sosyal hesabın tarayıcısında tek kaynak hesabın sunucudaki grubudur: `accounts.ts` `setBrowserGroup` onu değiştirir, eşitleme tarayıcıya yazar. Büyük/küçük harf ve aksan farkı aynı gruptur (`shared/groups.ts` `fold`). Gizli tarayıcı şeritte ve listelerde görünmez; oturumu ve akışları çalışır.
+
+- Arayüz (`BrowserGroups.tsx`): şeritte daraltılan grup etiketleri (tarayıcı sürüklenip gruba bırakılır), "Bütün tarayıcılar" listesi ve yeni sekme penceresinde arama, gruba ya da platforma göre bölme, "n gizli" düğmesi. Sohbette grubun hesapları tek tıkla seçilir.
+- Agent ve MCP (`agent/directory.ts`): `list_browsers {group, include_hidden}` grupları ve tarayıcıları, `search_browsers {query, group}` grubun içinde eşleşenleri verir (not, hesap, sekme, yüklü sayfanın metni, geçmiş; uyuyan sekme uyandırılmaz, Chrome'da yalnız sekme başlığı ve adresi), `search_history {query, group}` geçmişi arar. Olmayan grup, var olanları sayan bir hatadır. Tek tarayıcıya kilitli akış işi yalnız kendi tarayıcısını görür.
 
 ## MCP sunucusu
 
